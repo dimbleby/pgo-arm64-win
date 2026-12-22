@@ -1,0 +1,55 @@
+name: tomledit ARM64 PGO workaround
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pgo:
+    runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.14", "3.14t", "3.15t"]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: dimbleby/tomledit
+          ref: 5b73c7facb12a779da0697ad79bd8c0d9b666de5
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        id: python
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: arm64
+          allow-prereleases: true
+      - name: Build PGO wheel with rust-lld
+        uses: PyO3/maturin-action@v1.51.0
+        env:
+          MATURIN_PGO: "true"
+          CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER: rust-lld
+        with:
+          maturin-version: v1.16.0
+          target: aarch64-pc-windows-msvc
+          rustup-components: llvm-tools-preview
+          sccache: false
+          args: >-
+            --release --locked --compatibility pypi --out dist
+            --interpreter ${{ steps.python.outputs.python-path }}
+      - name: Install wheel and test
+        shell: pwsh
+        run: |
+          $wheels = @(Get-ChildItem dist -Filter *.whl)
+          if ($wheels.Count -ne 1) { throw "Expected one wheel, found $($wheels.Count)" }
+          python -m pip install $wheels[0].FullName pytest hypothesis typing-extensions
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: tomledit-pgo-arm64-${{ matrix.python }}
+          path: dist/*.whl
+          if-no-files-found: ignore
