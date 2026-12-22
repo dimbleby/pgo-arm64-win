@@ -75,7 +75,7 @@ jobs:
       - name: Run unit tests
         shell: pwsh
         run: |
-          & build/bin/ProfileDataTests.exe
+          & build/unittests/ProfileData/ProfileDataTests.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise ARM64 profile generation and merge
         shell: pwsh
