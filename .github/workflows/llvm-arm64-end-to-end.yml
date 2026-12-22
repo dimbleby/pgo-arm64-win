@@ -53,6 +53,7 @@ jobs:
             -DLLVM_TARGETS_TO_BUILD=AArch64 `
             -DLLVM_DEFAULT_TARGET_TRIPLE=aarch64-pc-windows-msvc `
             -DLLVM_ENABLE_PROJECTS=clang `
+            -DCLANG_ENABLE_CIR=OFF `
             -DLLVM_ENABLE_RUNTIMES=compiler-rt `
             -DLLVM_INCLUDE_TESTS=ON `
             -DLLVM_ENABLE_ZLIB=OFF `
