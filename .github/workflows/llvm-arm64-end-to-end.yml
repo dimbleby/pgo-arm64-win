@@ -44,10 +44,14 @@ jobs:
         run: |
           Get-Command cmake, ninja, cl, clang-cl -ErrorAction Continue | Format-Table Name, Source
           Get-PSDrive C | Format-Table Used, Free
+          & "C:/Program Files/LLVM/bin/clang-cl.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Configure LLVM
         shell: pwsh
         run: |
           cmake -G Ninja -S llvm-project/llvm -B build `
+            "-DCMAKE_C_COMPILER=C:/Program Files/LLVM/bin/clang-cl.exe" `
+            "-DCMAKE_CXX_COMPILER=C:/Program Files/LLVM/bin/clang-cl.exe" `
             -DCMAKE_BUILD_TYPE=Release `
             -DLLVM_ENABLE_ASSERTIONS=ON `
             -DLLVM_TARGETS_TO_BUILD=AArch64 `
