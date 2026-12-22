@@ -2,8 +2,6 @@ name: ARM64 Windows PGO reproduction
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
 
 permissions:
   contents: read

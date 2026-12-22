@@ -1,0 +1,96 @@
+name: Round 2 - linker and online-merge
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/round2.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: ${{ matrix.os }} / ${{ matrix.linker }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-latest]
+        linker: [link.exe, rust-lld]
+    env:
+      RUSTUP_TOOLCHAIN: "1.95.0"
+    steps:
+      - name: Install toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          rustup component add llvm-tools-preview --toolchain $env:RUSTUP_TOOLCHAIN
+          rustc -vV
+      - name: Build, run twice, inspect
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          @'
+          fn classify(value: u32) -> &'static str {
+              if value % 3 == 0 { "multiple" } else { "other" }
+          }
+
+          fn main() {
+              for value in 0..1000 {
+                  std::hint::black_box(classify(value));
+              }
+          }
+          '@ | Set-Content -Encoding utf8 probe.rs
+
+          $profileDir = Join-Path $PWD "profiles"
+          New-Item -ItemType Directory -Force $profileDir | Out-Null
+          $rustcArgs = @("probe.rs", "--edition=2021", "-C", "opt-level=3",
+              "-C", "profile-generate=$profileDir", "-C", "link-arg=/MAP:probe.map",
+              "-o", "probe.exe")
+          if ("${{ matrix.linker }}" -eq "rust-lld") { $rustcArgs += @("-C", "linker=rust-lld") }
+          rustc @rustcArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $sysroot = rustc --print sysroot
+          $bin = (Get-ChildItem (Join-Path $sysroot "lib\rustlib") -Filter llvm-profdata.exe -Recurse | Select-Object -First 1).DirectoryName
+
+          Write-Host "=== sections"
+          & "$bin\llvm-objdump.exe" -h probe.exe
+          Write-Host "=== start of .lprfn"
+          & "$bin\llvm-objdump.exe" -s -j .lprfn probe.exe | Select-Object -First 4
+          Write-Host "=== linker map: lprf contributions"
+          Select-String -Path probe.map -Pattern "lprf" | ForEach-Object { $_.Line }
+
+          Write-Host "=== run 1"
+          .\probe.exe
+          $run1 = $LASTEXITCODE
+          Copy-Item (Get-ChildItem $profileDir -Filter *.profraw | Select-Object -First 1).FullName run1.profraw
+          & "$bin\llvm-profdata.exe" show run1.profraw
+          $show1 = $LASTEXITCODE
+
+          Write-Host "=== run 2 (online merge into existing profraw)"
+          .\probe.exe
+          $run2 = $LASTEXITCODE
+
+          Write-Host "=== run 3 with LLVM_PROFILE_FILE without %m (no merge)"
+          $env:LLVM_PROFILE_FILE = Join-Path $PWD "nomerge.profraw"
+          .\probe.exe
+          $run3 = $LASTEXITCODE
+          Remove-Item Env:\LLVM_PROFILE_FILE
+
+          $summary = "| ${{ matrix.os }} | ${{ matrix.linker }} | run1=$run1 | show1=$show1 | run2(merge)=$run2 | run3(no merge)=$run3 |"
+          Write-Host $summary
+          $summary | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: round2-${{ matrix.os }}-${{ matrix.linker }}
+          path: |
+            probe.exe
+            probe.map
+            run1.profraw
+            nomerge.profraw
+            profiles/*.profraw
+          if-no-files-found: ignore
