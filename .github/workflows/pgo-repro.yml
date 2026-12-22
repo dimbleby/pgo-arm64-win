@@ -1,0 +1,127 @@
+name: ARM64 Windows PGO reproduction
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  minimal-probe:
+    name: Probe / ${{ matrix.toolchain }} / LTO ${{ matrix.lto }}
+    runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.95.0", "1.94.0", "nightly"]
+        lto: ["off", "fat"]
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    steps:
+      - name: Install toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup component add llvm-tools-preview --toolchain $env:RUSTUP_TOOLCHAIN
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build, run, and merge profile
+        shell: pwsh
+        run: |
+          @'
+          fn classify(value: u32) -> &'static str {
+              if value % 3 == 0 { "multiple" } else { "other" }
+          }
+
+          fn main() {
+              for value in 0..1000 {
+                  std::hint::black_box(classify(value));
+              }
+          }
+          '@ | Set-Content -Encoding utf8 probe.rs
+
+          $profileDir = Join-Path $PWD "profiles"
+          New-Item -ItemType Directory -Force $profileDir | Out-Null
+          $rustcArgs = @(
+              "probe.rs",
+              "--edition=2021",
+              "-C", "opt-level=3",
+              "-C", "profile-generate=$profileDir",
+              "-o", "probe.exe"
+          )
+          if ("${{ matrix.lto }}" -eq "fat") {
+              $rustcArgs += @("-C", "lto=fat")
+          }
+          rustc @rustcArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          .\probe.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $sysroot = rustc --print sysroot
+          $profdata = Get-ChildItem (Join-Path $sysroot "lib\rustlib") -Filter llvm-profdata.exe -Recurse |
+              Select-Object -First 1
+          if (-not $profdata) { throw "llvm-profdata.exe not found in the toolchain" }
+          $profiles = @(Get-ChildItem $profileDir -Filter *.profraw)
+          if ($profiles.Count -eq 0) { throw "No .profraw file generated" }
+          & $profdata.FullName merge -o merged.profdata $profiles.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload probe artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.toolchain }}-lto-${{ matrix.lto }}
+          path: |
+            probe.exe
+            profiles/*.profraw
+            merged.profdata
+          if-no-files-found: ignore
+
+  grund-repro:
+    name: Reproduce against grund v0.2.0
+    runs-on: windows-11-arm
+    env:
+      RUSTUP_TOOLCHAIN: "1.95.0"
+    steps:
+      - name: Install toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup component add llvm-tools-preview --toolchain $env:RUSTUP_TOOLCHAIN
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Clone and reproduce
+        shell: pwsh
+        run: |
+          git clone --branch v0.2.0 --depth 1 https://github.com/vjovanov/grund.git
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location grund
+
+          $profileDir = Join-Path $PWD "target\pgo-data"
+          New-Item -ItemType Directory -Force $profileDir | Out-Null
+          $env:RUSTFLAGS = "-Cprofile-generate=$profileDir"
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          .\target\release\grund.exe list $PWD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $sysroot = rustc --print sysroot
+          $profdata = Get-ChildItem (Join-Path $sysroot "lib\rustlib") -Filter llvm-profdata.exe -Recurse |
+              Select-Object -First 1
+          if (-not $profdata) { throw "llvm-profdata.exe not found in the toolchain" }
+          $profiles = @(Get-ChildItem $profileDir -Filter *.profraw)
+          if ($profiles.Count -eq 0) { throw "No .profraw file generated" }
+          & $profdata.FullName merge -o merged.profdata $profiles.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload reproduction artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grund-v0.2.0-1.95.0
+          path: |
+            grund/target/pgo-data/*.profraw
+            grund/merged.profdata
+          if-no-files-found: ignore
