@@ -43,7 +43,7 @@ jobs:
         run: |
           $wheels = @(Get-ChildItem dist -Filter *.whl)
           if ($wheels.Count -ne 1) { throw "Expected one wheel, found $($wheels.Count)" }
-          python -m pip install $wheels[0].FullName pytest hypothesis typing-extensions
+          python -m pip install $wheels[0].FullName pytest hypothesis typing-extensions tzdata
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
