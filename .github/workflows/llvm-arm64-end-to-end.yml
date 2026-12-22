@@ -1,0 +1,118 @@
+name: LLVM ARM64 end-to-end
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  llvm-arm64:
+    runs-on: windows-11-arm
+    steps:
+      - name: Checkout scratch repository
+        uses: actions/checkout@v4
+      - name: Checkout LLVM compiler-rt branch
+        uses: actions/checkout@v4
+        with:
+          repository: dimbleby/llvm-project
+          ref: profile-merge-bitmap-padding
+          path: llvm-project
+          fetch-depth: 2
+          sparse-checkout: |
+            cmake
+            compiler-rt
+            libc
+            llvm
+            runtimes
+            third-party
+      - name: Apply ProfileData branch
+        shell: pwsh
+        run: |
+          Set-Location llvm-project
+          git fetch --depth=2 origin profdata-leading-name-padding
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git cherry-pick --no-commit 98e888dde
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Initialize MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: arm64
+      - name: Show build environment
+        shell: pwsh
+        run: |
+          Get-Command cmake, ninja, cl, clang-cl -ErrorAction Continue | Format-Table Name, Source
+          Get-PSDrive C | Format-Table Used, Free
+      - name: Configure LLVM
+        shell: pwsh
+        run: |
+          cmake -G Ninja -S llvm-project/llvm -B build `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DLLVM_ENABLE_ASSERTIONS=ON `
+            -DLLVM_TARGETS_TO_BUILD=AArch64 `
+            -DLLVM_DEFAULT_TARGET_TRIPLE=aarch64-pc-windows-msvc `
+            -DLLVM_ENABLE_PROJECTS=clang `
+            -DLLVM_ENABLE_RUNTIMES=compiler-rt `
+            -DLLVM_INCLUDE_TESTS=ON `
+            -DLLVM_ENABLE_ZLIB=OFF `
+            -DLLVM_ENABLE_LIBXML2=OFF `
+            -DLLVM_ENABLE_TERMINFO=OFF `
+            -DLLVM_INCLUDE_BENCHMARKS=OFF `
+            -DLLVM_INCLUDE_EXAMPLES=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build patched compiler, runtime, and profile tools
+        shell: pwsh
+        run: |
+          cmake --build build --target clang compiler-rt llvm-profdata ProfileDataTests --parallel 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem build -Recurse -Filter "clang_rt.profile*.lib" | Select-Object -ExpandProperty FullName
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          & build/bin/ProfileDataTests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise ARM64 profile generation and merge
+        shell: pwsh
+        run: |
+          @'
+          int add(int a, int b) { return a + b; }
+          int (*volatile fp)(int, int) = add;
+          int decide(int a, int b) { return a && b; }
+          int main(void) {
+            volatile int result = 0;
+            for (int i = 0; i < 4; ++i)
+              result += fp(i, decide(i & 1, i & 2));
+            return 0;
+          }
+          '@ | Set-Content -Encoding utf8 probe.c
+
+          New-Item -ItemType Directory -Force profiles | Out-Null
+          & build/bin/clang.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build/bin/clang.exe -O0 -fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc -mllvm -enable-value-profiling probe.c -o probe.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:LLVM_PROFILE_FILE = "$PWD/profiles/default_%m.profraw"
+          for ($i = 1; $i -le 3; $i++) {
+            Write-Host "Profile run $i"
+            .\probe.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Remove-Item Env:\LLVM_PROFILE_FILE
+          $profile = Get-ChildItem profiles -Filter *.profraw | Select-Object -First 1
+          if (-not $profile) { throw "No .profraw file generated" }
+          & build/bin/llvm-profdata.exe show --all-functions --counts --ic-targets $profile.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build/bin/llvm-profdata.exe merge -o merged.profdata $profile.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build/bin/llvm-profdata.exe show --all-functions --counts --ic-targets merged.profdata
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload profiles and executable
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: llvm-arm64-profile
+          path: |
+            probe.exe
+            profiles/*.profraw
+            merged.profdata
+          if-no-files-found: ignore
